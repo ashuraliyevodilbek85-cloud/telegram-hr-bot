@@ -33,7 +33,6 @@ class ApplicationStates(StatesGroup):
     waiting_for_last_workplace = State()
     waiting_for_photo = State()
     waiting_for_hear_about = State()  # Text input
-    waiting_for_cv = State()  # PDF, required
     
     # Step 5: Final Review & Confirmation
     waiting_for_confirmation = State()

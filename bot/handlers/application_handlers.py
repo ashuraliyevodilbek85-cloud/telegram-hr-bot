@@ -14,7 +14,7 @@ from bot.keyboards.reply_keyboards import (
 from bot.keyboards.inline_keyboards import (
     get_position_keyboard, get_education_keyboard, get_gender_keyboard,
     get_language_level_keyboard, get_confirmation_keyboard, get_skip_keyboard,
-    get_phone_confirmation_keyboard
+    get_phone_confirmation_keyboard, get_hr_decision_keyboard
 )
 from bot.config import (
     BRANCHES, DEPARTMENTS, POSITIONS, HR_GROUP_ID, MIN_AUDIO_DURATION,
@@ -864,28 +864,6 @@ async def process_hear_about(message: Message, state: FSMContext):
     
     # Preserve language when updating data
     await state.update_data(hear_about=message.text, user_language=user_lang)
-    await message.answer(get_text("ask_cv", lang=user_lang), reply_markup=get_back_keyboard())
-    await state.set_state(ApplicationStates.waiting_for_cv)
-
-
-@router.message(ApplicationStates.waiting_for_cv, F.document)
-async def process_cv(message: Message, state: FSMContext):
-    """Process CV (PDF, required)"""
-    # Get user language from state
-    data = await state.get_data()
-    user_lang = data.get("user_language", "uz")
-    
-    if message.document.mime_type != "application/pdf":
-        await message.answer(get_text("require_cv", lang=user_lang))
-        return
-    
-    # Preserve language when updating data
-    await state.update_data(cv=message.document.file_id, user_language=user_lang)
-    
-    success_text = get_text("cv_received", lang=user_lang)
-    if success_text == "cv_received":
-        success_text = "✅ CV qabul qilindi!"
-    await message.answer(success_text)
     
     # Show final review
     data = await state.get_data()
@@ -898,20 +876,6 @@ async def process_cv(message: Message, state: FSMContext):
     await message.answer(summary)
     await message.answer(get_text("confirm_question", lang=user_lang), reply_markup=get_confirmation_keyboard())
     await state.set_state(ApplicationStates.waiting_for_confirmation)
-
-
-@router.message(ApplicationStates.waiting_for_cv)
-async def process_cv_invalid(message: Message, state: FSMContext):
-    """Handle invalid input for CV"""
-    # Get user language from state
-    data = await state.get_data()
-    user_lang = data.get("user_language", "uz")
-    
-    if message.text == "🔙 Orqaga":
-        await message.answer(get_text("ask_hear_about", lang=user_lang), reply_markup=get_back_keyboard())
-        await state.set_state(ApplicationStates.waiting_for_hear_about)
-        return
-    await message.answer(get_text("require_cv", lang=user_lang))
 
 
 # ============================================
@@ -958,11 +922,22 @@ async def process_confirmation(callback: CallbackQuery, state: FSMContext, bot: 
         try:
             # Log the exact chat_id being used
             logger.info(f"Sending application to HR group (chat_id: {HR_GROUP_ID}, type: {type(HR_GROUP_ID).__name__})")
-            # Send summary to HR group (silently)
-            # IMPORTANT: Use HR_GROUP_ID directly from config (already int), not from state/message
-            await bot.send_message(HR_GROUP_ID, summary, disable_notification=True)
             
-            # Send files if available
+            # If photo exists, send photo with short caption, then send full summary as text with keyboard
+            # Otherwise, send summary as text message with keyboard
+            hr_keyboard = get_hr_decision_keyboard(data['user_id'])
+            if data.get('photo'):
+                # Send photo with short caption
+                short_caption = "📄 New Job Application\n⬇️ Full details below"
+                await bot.send_photo(HR_GROUP_ID, data['photo'], caption=short_caption, disable_notification=True)
+                # Send full summary as text message with inline keyboard immediately after photo
+                await bot.send_message(HR_GROUP_ID, summary, reply_markup=hr_keyboard, disable_notification=True)
+            else:
+                # Send summary to HR group (silently) with inline keyboard - no photo case
+                # IMPORTANT: Use HR_GROUP_ID directly from config (already int), not from state/message
+                await bot.send_message(HR_GROUP_ID, summary, reply_markup=hr_keyboard, disable_notification=True)
+            
+            # Send files if available (these remain as separate messages)
             if data.get('russian_voice'):
                 await send_media_to_group(bot, HR_GROUP_ID, data['russian_voice'], "voice", "Rus tili audio (≈10s)")
             
@@ -973,18 +948,16 @@ async def process_confirmation(callback: CallbackQuery, state: FSMContext, bot: 
             if data.get('ielts_certificate'):
                 await send_media_to_group(bot, HR_GROUP_ID, data['ielts_certificate'], "document", "IELTS sertifikati")
             
-            if data.get('photo'):
-                await send_media_to_group(bot, HR_GROUP_ID, data['photo'], "photo", "Rasm")
-            
-            if data.get('cv'):
-                await send_media_to_group(bot, HR_GROUP_ID, data['cv'], "document", "CV")
-            
             success_answer = get_text("application_submitted", lang=user_lang)
             if success_answer == "application_submitted":
                 success_answer = "✅ Arizangiz muvaffaqiyatli yuborildi!"
             await callback.answer(success_answer)
             await callback.message.edit_text(success_answer)
             await callback.message.answer(get_text("thank_you", lang=user_lang), parse_mode="Markdown")
+            
+            # Send auto reply to applicant
+            auto_reply_text = "✅ Arizangiz qabul qilindi!\n\n📅 Arizangiz 3 kun ichida ko'rib chiqiladi.\n🤖 Javob sizga shu bot orqali yuboriladi.\n\nIltimos, kuting."
+            await bot.send_message(data['user_id'], auto_reply_text)
             
             menu_text = get_text("return_to_main_menu", lang=user_lang)
             if menu_text == "return_to_main_menu":
@@ -1033,3 +1006,82 @@ async def process_confirmation(callback: CallbackQuery, state: FSMContext, bot: 
         saved_lang = user_lang
         await state.clear()
         await state.update_data(user_language=saved_lang)
+
+
+# ============================================
+# HR DECISION HANDLERS
+# ============================================
+
+@router.callback_query(F.data.startswith("approve_"))
+async def handle_approve_application(callback: CallbackQuery, bot: Bot):
+    """Handle approve application callback from HR"""
+    try:
+        # Extract user_id from callback_data (format: approve_{user_id})
+        user_id = int(callback.data.split("_", 1)[1])
+        
+        # Send message to applicant
+        message_text = "🎉 Tabriklaymiz!\n\nSiz ishga qabul qilindingiz.\nBatafsil ma'lumot tez orada siz bilan bog'laniladi."
+        await bot.send_message(user_id, message_text)
+        
+        # Answer callback
+        await callback.answer("✅ Xabar yuborildi", show_alert=False)
+        
+        # Edit message to show it was processed
+        await callback.message.edit_reply_markup(reply_markup=None)
+        
+    except (ValueError, IndexError) as e:
+        logger.error(f"Error parsing user_id from approve callback: {e}")
+        await callback.answer("❌ Xatolik yuz berdi", show_alert=True)
+    except Exception as e:
+        logger.error(f"Error sending approve message: {e}")
+        await callback.answer("❌ Xatolik yuz berdi", show_alert=True)
+
+
+@router.callback_query(F.data.startswith("interview_"))
+async def handle_interview_application(callback: CallbackQuery, bot: Bot):
+    """Handle interview invitation callback from HR"""
+    try:
+        # Extract user_id from callback_data (format: interview_{user_id})
+        user_id = int(callback.data.split("_", 1)[1])
+        
+        # Send message to applicant
+        message_text = "📢 Siz suhbat bosqichiga qabul qilindingiz!\n\n📅 Suhbat vaqti va joyi 2 kun ichida sizga yuboriladi.\nIltimos, telefoningiz ochiq bo'lsin."
+        await bot.send_message(user_id, message_text)
+        
+        # Answer callback
+        await callback.answer("✅ Xabar yuborildi", show_alert=False)
+        
+        # Edit message to show it was processed
+        await callback.message.edit_reply_markup(reply_markup=None)
+        
+    except (ValueError, IndexError) as e:
+        logger.error(f"Error parsing user_id from interview callback: {e}")
+        await callback.answer("❌ Xatolik yuz berdi", show_alert=True)
+    except Exception as e:
+        logger.error(f"Error sending interview message: {e}")
+        await callback.answer("❌ Xatolik yuz berdi", show_alert=True)
+
+
+@router.callback_query(F.data.startswith("reject_"))
+async def handle_reject_application(callback: CallbackQuery, bot: Bot):
+    """Handle reject application callback from HR"""
+    try:
+        # Extract user_id from callback_data (format: reject_{user_id})
+        user_id = int(callback.data.split("_", 1)[1])
+        
+        # Send message to applicant
+        message_text = "Rahmat.\n\nAfsuski, hozircha sizning arizangiz tasdiqlanmadi.\nKeyingi imkoniyatlarda yana urinib ko'rishingiz mumkin."
+        await bot.send_message(user_id, message_text)
+        
+        # Answer callback
+        await callback.answer("✅ Xabar yuborildi", show_alert=False)
+        
+        # Edit message to show it was processed
+        await callback.message.edit_reply_markup(reply_markup=None)
+        
+    except (ValueError, IndexError) as e:
+        logger.error(f"Error parsing user_id from reject callback: {e}")
+        await callback.answer("❌ Xatolik yuz berdi", show_alert=True)
+    except Exception as e:
+        logger.error(f"Error sending reject message: {e}")
+        await callback.answer("❌ Xatolik yuz berdi", show_alert=True)

@@ -54,8 +54,8 @@ def get_confirmation_keyboard():
     keyboard = InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text="✅ Confirm", callback_data="confirm:yes"),
-                InlineKeyboardButton(text="⬅️ Back", callback_data="confirm:back")
+                InlineKeyboardButton(text="Tasdiqlash", callback_data="confirm:yes"),
+                InlineKeyboardButton(text="Orqaga", callback_data="confirm:back")
             ]
         ]
     )
@@ -89,6 +89,22 @@ def get_phone_confirmation_keyboard():
             [
                 InlineKeyboardButton(text="✅ Tasdiqlash", callback_data="phone_confirm:yes"),
                 InlineKeyboardButton(text="✏️ O'zgartirish", callback_data="phone_confirm:edit")
+            ]
+        ]
+    )
+    return keyboard
+
+
+def get_hr_decision_keyboard(user_id: int):
+    """HR decision keyboard with approve/interview/reject buttons"""
+    keyboard = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="✅ Qabul qilindi", callback_data=f"approve_{user_id}"),
+                InlineKeyboardButton(text="🎤 Suhbatga chaqirish", callback_data=f"interview_{user_id}")
+            ],
+            [
+                InlineKeyboardButton(text="❌ Rad etildi", callback_data=f"reject_{user_id}")
             ]
         ]
     )
